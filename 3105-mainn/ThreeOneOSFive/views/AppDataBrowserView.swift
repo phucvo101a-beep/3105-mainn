@@ -54,29 +54,7 @@ struct AppDataBrowserView: View {
     private func navigationContent(tabID: UUID) -> some View {
         NavigationStack(path: navigationPath(for: tabID)) {
             appList
-            .navigationTitle(language.text("browser.title"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    FilesTabToolbarButton(session: $tabSession)
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { reload() } label: {
-                        if isResolving {
-                            ProgressView()
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                    }
-                    .disabled(isResolving)
-                    .accessibilityLabel(language.text("browser.retry"))
-                }
-                AppUtilityToolbar(
-                    language: language,
-                    onOpenSettings: onOpenSettings,
-                    onOpenLogs: onOpenLogs
-                )
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .onAppear {
                 if workspaceURL == nil {
                     workspaceURL = try? PatchWorkspaceService.documentsRootURL()
@@ -117,6 +95,7 @@ struct AppDataBrowserView: View {
 
     private var appList: some View {
         VStack(spacing: 0) {
+            dataStudioHeader
             if horizontalSizeClass == .regular {
                 FilesTabStrip(session: $tabSession)
             }
@@ -125,43 +104,192 @@ struct AppDataBrowserView: View {
                 prompt: language.text("browser.search"),
                 clearLabel: language.text("common.clear")
             )
-            Divider()
             appRows
         }
+        .background(AppTheme.pageBackground.ignoresSafeArea())
+    }
+
+    private var dataStudioHeader: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Spacer()
+                HStack(spacing: 2) {
+                    FilesTabToolbarButton(session: $tabSession)
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .frame(width: 40, height: 34)
+
+                    Button { reload() } label: {
+                        if isResolving {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 14, weight: .medium))
+                        }
+                    }
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .frame(width: 40, height: 34)
+                    .disabled(isResolving)
+                    .accessibilityLabel(language.text("browser.retry"))
+
+                    Menu {
+                        Button(action: onOpenSettings) {
+                            Label(language.text("settings.title"), systemImage: "gearshape")
+                        }
+                        Button(action: onOpenLogs) {
+                            Label(language.text("accessibility.open_logs"), systemImage: "apple.terminal")
+                        }
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .frame(width: 40, height: 34)
+                            .background(Color.white.opacity(0.08), in: Capsule())
+                    }
+                    .accessibilityLabel(language.text("accessibility.open_settings"))
+                }
+                .padding(4)
+                .background(AppTheme.cardBackground, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(AppTheme.cardBorder, lineWidth: 0.9)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("BEN VIP  /  DATA STUDIO")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .tracking(1.4)
+                        .foregroundStyle(AppTheme.textSecondary)
+                    Spacer()
+                    StatusPillBadge(
+                        text: isResolving ? "SCANNING" : "READY",
+                        color: isResolving ? AppTheme.statusAmber : AppTheme.statusGreen
+                    )
+                }
+
+                HStack(alignment: .bottom, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(language.text("browser.title"))
+                            .font(.system(size: 24, weight: .bold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text(language.text("browser.studio_subtitle"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(2)
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("\(filteredApps.count)")
+                            .font(.system(size: 26, weight: .bold, design: .monospaced))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("APPS")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .tracking(1.2)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                }
+            }
+            .padding(16)
+            .obsidianCard(cornerRadius: 18, fill: AppTheme.cardBackground, showBrackets: true)
+        }
+        .padding(.horizontal, AppTheme.pageInset)
+        .padding(.top, 8)
+        .padding(.bottom, 2)
     }
 
     private var appRows: some View {
         List {
             if let workspaceURL {
-                Section(language.text("browser.workspace")) {
+                Section {
                     let workspaceDestination = FileBrowserDestination(
                         containerPath: workspaceURL.path,
                         startPath: workspaceURL.path,
-                        title: "3105",
+                        title: "BEN VIP",
                         bundleID: nil
                     )
                     NavigationLink(value: workspaceDestination) {
-                        HStack(spacing: 10) {
-                            AppRowIcon(systemName: "folder.fill")
+                        HStack(spacing: 12) {
+                            AppRowIcon(systemName: "cube.fill", tint: AppTheme.statusGreen)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("3105")
-                                    .font(.subheadline.weight(.semibold))
+                                Text("BEN VIP")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(AppTheme.textPrimary)
                                 Text(language.text("browser.workspace_subtitle"))
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(AppTheme.textSecondary)
                             }
                         }
-                        .padding(.vertical, 2)
+                        .padding(.vertical, 4)
                     }
                     .contextMenu {
                         openInNewTabButton(workspaceDestination)
                     }
+                    .listRowBackground(AppTheme.cardBackground)
+
+                    if let patchesURL = try? PatchWorkspaceService.patchesRootURL() {
+                        let patchesDestination = FileBrowserDestination(
+                            containerPath: patchesURL.path,
+                            startPath: patchesURL.path,
+                            title: language.text("browser.patch_vault"),
+                            bundleID: nil
+                        )
+                        NavigationLink(value: patchesDestination) {
+                            HStack(spacing: 12) {
+                                AppRowIcon(systemName: "archivebox.fill", tint: AppTheme.subtleAccent)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(language.text("browser.patch_vault"))
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundStyle(AppTheme.textPrimary)
+                                        Text(".3105")
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(AppTheme.textSecondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(AppTheme.cardElevated, in: Capsule())
+                                    }
+                                    Text(language.text("browser.patch_vault_sub"))
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .contextMenu {
+                            openInNewTabButton(patchesDestination)
+                        }
+                        .listRowBackground(AppTheme.cardBackground)
+                    }
+                } header: {
+                    Text(language.text("browser.workspace"))
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(AppTheme.textSecondary)
                 }
             }
             Section {
+                if !isResolving {
+                    Button {
+                        reload()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                            Text(language.text("browser.rescan_apps"))
+                        }
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                    .listRowBackground(AppTheme.cardBackground)
+                }
+
                 ForEach(filteredApps) { app in
                     if app.containerPath.isEmpty {
                         appRow(app)
+                            .listRowBackground(AppTheme.cardBackground)
                     } else {
                         let appDestination = FileBrowserDestination(
                             containerPath: app.containerPath,
@@ -175,6 +303,7 @@ struct AppDataBrowserView: View {
                         .contextMenu {
                             openInNewTabButton(appDestination)
                         }
+                        .listRowBackground(AppTheme.cardBackground)
                     }
                 }
             } header: {
@@ -188,11 +317,13 @@ struct AppDataBrowserView: View {
                     }
                 }
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(AppTheme.textSecondary)
                 .textCase(nil)
             }
         }
         .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(AppTheme.pageBackground)
         .environment(\.defaultMinListRowHeight, 48)
         .scrollDismissesKeyboard(.interactively)
         .overlay {

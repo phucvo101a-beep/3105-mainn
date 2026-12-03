@@ -8,10 +8,12 @@ struct ContentView: View {
     @EnvironmentObject private var patchStore: PatchProjectStore
     @EnvironmentObject private var repositoryStore: PackageRepositoryStore
     @AppStorage(FeatureVisibility.developerModeStorageKey)
-    private var developerModeEnabled = false
+    private var developerModeEnabled = true
     @State private var tabNavigation: AppTabNavigationState
     @State private var showSettings = false
     @State private var showLogs = false
+
+    private let compactSections: [AppSection] = [.home, .installed, .sources, .files]
 
     init() {
 #if targetEnvironment(simulator)
@@ -51,6 +53,7 @@ struct ContentView: View {
         }
         .tint(AppTheme.accent)
         .imageScale(.small)
+        .preferredColorScheme(.dark)
         .onChange(of: patchDraftCoordinator.request?.id) { requestID in
             if requestID != nil { tabNavigation.select(AppSection.installed.rawValue) }
         }
@@ -63,24 +66,100 @@ struct ContentView: View {
         .onAppear {
             tabNavigation.reconcileSelection(with: featureVisibility)
         }
-        .sheet(isPresented: $showSettings) { SettingsView() }
-        .sheet(isPresented: $showLogs) { LogView() }
+        .sheet(isPresented: $showSettings) {
+            SettingsView(onOpenLogs: openLogs)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showLogs) {
+            LogView()
+                .preferredColorScheme(.dark)
+        }
         .patchStorePresentation(patchStore)
         .repositoryStorePresentation(repositoryStore, patchStore: patchStore)
     }
 
     private var compactLayout: some View {
-        TabView(selection: tabSelection) {
-            ForEach(featureVisibility.visibleSections) { section in
-                sectionContent(section)
-                    .tabItem {
-                        CompactTabLabel(
-                            title: language.text(section.titleKey),
-                            systemImage: section.systemImage
-                        )
+        ZStack {
+            AppTheme.pageBackground
+                .ignoresSafeArea()
+
+            sectionContent(selectedVisibleSection)
+                .id(selectedVisibleSection.rawValue)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            floatingTabBar
+        }
+    }
+
+    private var floatingTabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(compactSections) { section in
+                let isSelected = activeCompactSection == section
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        tabNavigation.select(section.rawValue)
                     }
-                    .tag(section.rawValue)
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: section.systemImage)
+                            .font(.system(size: 16, weight: isSelected ? .semibold : .medium))
+                        Text(compactTabTitle(section))
+                            .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(isSelected ? AppTheme.textPrimary : AppTheme.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background {
+                        if isSelected {
+                            Capsule()
+                                .fill(Color.white.opacity(0.11))
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
+        }
+        .padding(5)
+        .background(
+            AppTheme.cardBackground.opacity(0.96),
+            in: Capsule()
+        )
+        .overlay {
+            Capsule()
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+        }
+        .shadow(color: Color.black.opacity(0.55), radius: 16, x: 0, y: 8)
+        .padding(.horizontal, 18)
+        .padding(.top, 6)
+        .padding(.bottom, 6)
+    }
+
+    private var activeCompactSection: AppSection {
+        switch selectedVisibleSection {
+        case .new, .search, .sources:
+            return .sources
+        default:
+            return selectedVisibleSection
+        }
+    }
+
+    private func compactTabTitle(_ section: AppSection) -> String {
+        switch section {
+        case .home:
+            return language.text("tab.home")
+        case .installed:
+            return language.text("tab.projects_short")
+        case .sources:
+            return language.text("tab.repo_short")
+        case .files:
+            return language.text("tab.files")
+        case .new:
+            return language.text("tab.new")
+        case .search:
+            return language.text("tab.search")
         }
     }
 
@@ -109,7 +188,7 @@ struct ContentView: View {
                     )
                 }
             }
-            .navigationTitle("3105")
+            .navigationTitle("Ben App Vip")
             .navigationSplitViewColumnWidth(min: 210, ideal: 240, max: 300)
         } detail: {
             sectionContent(selectedVisibleSection)
@@ -124,7 +203,12 @@ struct ContentView: View {
         case .home:
             RepositoryHomeView(
                 onOpenSettings: openSettings,
-                onOpenLogs: openLogs
+                onOpenLogs: openLogs,
+                onSelectSection: { target in
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        tabNavigation.select(target.rawValue)
+                    }
+                }
             )
         case .new:
             RepositoryNewView(
@@ -132,14 +216,19 @@ struct ContentView: View {
                 onOpenLogs: openLogs
             )
         case .sources:
-            RepositorySourcesView(
+            RepositoryHubView(
                 onOpenSettings: openSettings,
                 onOpenLogs: openLogs
             )
         case .installed:
             PatchProjectsView(
                 onOpenSettings: openSettings,
-                onOpenLogs: openLogs
+                onOpenLogs: openLogs,
+                onSelectSection: { target in
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        tabNavigation.select(target.rawValue)
+                    }
+                }
             )
         case .files:
             AppDataBrowserView(
@@ -153,13 +242,6 @@ struct ContentView: View {
                 onOpenLogs: openLogs
             )
         }
-    }
-
-    private var tabSelection: Binding<Int> {
-        Binding(
-            get: { tabNavigation.selectedTab },
-            set: { tabNavigation.select($0) }
-        )
     }
 
     private var filesTabSession: Binding<FilesTabSession> {
@@ -199,25 +281,6 @@ struct ContentView: View {
     }
 }
 
-private struct CompactTabLabel: View {
-    let title: String
-    let systemImage: String
-
-    @ViewBuilder
-    var body: some View {
-        if let image = UIImage(
-            systemName: systemImage,
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
-        )?.withRenderingMode(.alwaysTemplate) {
-            Image(uiImage: image)
-        } else {
-            Image(systemName: systemImage)
-                .font(.system(size: 17, weight: .medium))
-        }
-        Text(title)
-    }
-}
-
 private extension AppSection {
     var titleKey: String {
         switch self {
@@ -235,7 +298,7 @@ private extension AppSection {
         case .home: return "house.fill"
         case .new: return "clock.fill"
         case .sources: return "shippingbox.fill"
-        case .installed: return "tray.full.fill"
+        case .installed: return "square.stack.3d.up.fill"
         case .files: return "folder.fill"
         case .search: return "magnifyingglass"
         }

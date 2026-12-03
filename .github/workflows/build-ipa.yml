@@ -1,4 +1,4 @@
-name: Build DinhThang IPA
+name: Build BenAppVip IPA
 
 on:
   push:
@@ -29,7 +29,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             clean build
 
-      - name: Package DinhThang.ipa
+      - name: Package BenAppVip.ipa
         run: |
           APP_PATH=$(find "$PWD/build" -maxdepth 3 -name "*.app" -type d | head -n 1)
           if [ -z "$APP_PATH" ]; then
@@ -41,12 +41,12 @@ jobs:
           mkdir -p ipa_out/Payload
           cp -R "$APP_PATH" ipa_out/Payload/
           rm -rf ipa_out/Payload/*.app/_CodeSignature
-          (cd ipa_out && zip -r -y "../DinhThang.ipa" Payload)
-          ls -lh DinhThang.ipa
+          (cd ipa_out && zip -r -y "../BenAppVip.ipa" Payload)
+          ls -lh BenAppVip.ipa
 
-      - name: Upload DinhThang.ipa
+      - name: Upload BenAppVip.ipa
         uses: actions/upload-artifact@v4
         with:
-          name: DinhThang-ipa
-          path: DinhThang.ipa
+          name: BenAppVip-ipa
+          path: BenAppVip.ipa
           if-no-files-found: error

@@ -27,10 +27,12 @@ struct PatchProjectsView: View {
     @State private var wallpaperImportFeedback: WallpaperImportFeedback?
     @State private var wallpaperPendingDeletion: WallpaperStagedPackage?
     @State private var isImportingWallpapers = false
+    @State private var showWallpaperLab = false
     @State private var showSimulatedWallpaperDetail = false
     @State private var simulatedWallpaperDetailGate = OneShotPresentationGate()
     let onOpenSettings: () -> Void
     let onOpenLogs: () -> Void
+    var onSelectSection: (AppSection) -> Void = { _ in }
 
     private var filteredItems: [PatchLibraryItem] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -76,10 +78,12 @@ struct PatchProjectsView: View {
 
     init(
         onOpenSettings: @escaping () -> Void = {},
-        onOpenLogs: @escaping () -> Void = {}
+        onOpenLogs: @escaping () -> Void = {},
+        onSelectSection: @escaping (AppSection) -> Void = { _ in }
     ) {
         self.onOpenSettings = onOpenSettings
         self.onOpenLogs = onOpenLogs
+        self.onSelectSection = onSelectSection
 #if targetEnvironment(simulator)
         _showCreate = State(
             initialValue: ProcessInfo.processInfo.arguments.contains("--simulate-patch-editor")
@@ -87,25 +91,35 @@ struct PatchProjectsView: View {
 #endif
     }
 
+    private var totalItemCountText: String {
+        String(format: "%02d", store.items.count + wallpaperPackages.count)
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                projectsTopHeader
+
                 AppSearchField(
                     text: $searchText,
                     prompt: language.text("installed.search"),
                     clearLabel: language.text("common.clear")
                 )
-                Divider()
+
                 List {
                     if !hasLocalContent && (store.isBusy || isImportingWallpapers) {
                         loadingState
                             .listRowSeparator(.hidden)
+                            .listRowBackground(AppTheme.cardBackground)
                     } else if !hasLocalContent {
                         emptyState
                             .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 10, trailing: 16))
+                            .listRowBackground(Color.clear)
                     } else if !hasSearchResults && !store.isBusy {
                         searchEmptyState
                             .listRowSeparator(.hidden)
+                            .listRowBackground(AppTheme.cardBackground)
                     } else {
                         if !filteredItems.isEmpty {
                             Section(language.text("patch.title")) {
@@ -116,6 +130,7 @@ struct PatchProjectsView: View {
                                     offsets.map { filteredItems[$0] }.forEach(store.delete)
                                 }
                             }
+                            .listRowBackground(AppTheme.cardBackground)
                         }
                         if !filteredWallpaperPackages.isEmpty {
                             Section(language.text("tab.wallpapers")) {
@@ -143,55 +158,27 @@ struct PatchProjectsView: View {
                                     }
                                 }
                             }
+                            .listRowBackground(AppTheme.cardBackground)
                         }
                     }
-                    if cleanerEnabled {
-                        Section(language.text("repository.utilities")) {
-                            cleanerRow
-                        }
+
+                    Section {
+                        utilitiesGrid
+                    } header: {
+                        Text(language.text("projects.utilities_header"))
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .tracking(1.3)
+                            .foregroundStyle(AppTheme.textSecondary)
                     }
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 12, trailing: 16))
+                    .listRowBackground(Color.clear)
                 }
                 .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+                .background(AppTheme.pageBackground)
             }
-            .navigationTitle(language.text("tab.installed"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Menu {
-                        Button {
-                            showCreate = true
-                        } label: {
-                            Label(language.text("patch.new"), systemImage: "doc.badge.plus")
-                        }
-                        Button {
-                            showImporter = true
-                        } label: {
-                            Label(language.text("patch.import"), systemImage: "square.and.arrow.down")
-                        }
-                        Button {
-                            showWallpaperImporter = true
-                        } label: {
-                            Label(
-                                language.text("wallpaper.import"),
-                                systemImage: "photo.badge.plus"
-                            )
-                        }
-                    } label: {
-                        if store.isBusy || isImportingWallpapers {
-                            ProgressView()
-                        } else {
-                            Image(systemName: "plus")
-                        }
-                    }
-                    .disabled(store.isBusy || isImportingWallpapers)
-                    .accessibilityLabel(language.text("patch.add"))
-                }
-                AppUtilityToolbar(
-                    language: language,
-                    onOpenSettings: onOpenSettings,
-                    onOpenLogs: onOpenLogs
-                )
-            }
+            .background(AppTheme.pageBackground.ignoresSafeArea())
+            .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showImporter) {
                 FileDocumentPicker(
                     allowedContentTypes: PatchPackagePickerPolicy.allowedContentTypes,
@@ -216,9 +203,18 @@ struct PatchProjectsView: View {
                 ) { project, password in
                     store.create(project: project, password: password)
                 }
+                .preferredColorScheme(.dark)
             }
             .sheet(isPresented: $showCleaner) {
                 CleanerView()
+                    .preferredColorScheme(.dark)
+            }
+            .sheet(isPresented: $showWallpaperLab) {
+                WallpaperLabView(
+                    onOpenSettings: onOpenSettings,
+                    onOpenLogs: onOpenLogs
+                )
+                .preferredColorScheme(.dark)
             }
             .sheet(item: $draftCoordinator.request) { request in
                 PatchProjectEditorView(
@@ -434,23 +430,227 @@ struct PatchProjectsView: View {
         }
     }
 
+    private var projectsTopHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Spacer()
+                HStack(spacing: 2) {
+                    Menu {
+                        Button {
+                            showCreate = true
+                        } label: {
+                            Label(language.text("patch.new"), systemImage: "doc.badge.plus")
+                        }
+                        Button {
+                            showImporter = true
+                        } label: {
+                            Label(language.text("patch.import"), systemImage: "square.and.arrow.down")
+                        }
+                        Button {
+                            showWallpaperImporter = true
+                        } label: {
+                            Label(
+                                language.text("wallpaper.import"),
+                                systemImage: "photo.badge.plus"
+                            )
+                        }
+                    } label: {
+                        Group {
+                            if store.isBusy || isImportingWallpapers {
+                                ProgressView()
+                            } else {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 16, weight: .medium))
+                            }
+                        }
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .frame(width: 40, height: 36)
+                    }
+                    .disabled(store.isBusy || isImportingWallpapers)
+                    .accessibilityLabel(language.text("patch.add"))
+
+                    Menu {
+                        Button(action: onOpenSettings) {
+                            Label(language.text("settings.title"), systemImage: "gearshape")
+                        }
+                        Button(action: onOpenLogs) {
+                            Label(language.text("accessibility.open_logs"), systemImage: "apple.terminal")
+                        }
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .frame(width: 40, height: 36)
+                            .background(Color.white.opacity(0.08), in: Capsule())
+                    }
+                    .accessibilityLabel(language.text("accessibility.open_settings"))
+                }
+                .padding(4)
+                .background(AppTheme.cardBackground, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(AppTheme.cardBorder, lineWidth: 0.9)
+                }
+            }
+
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(AppTheme.textSecondary)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(language.text("projects.kicker"))
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .tracking(1.4)
+                        .foregroundStyle(AppTheme.textSecondary)
+                    Text(language.text("home.tool_projects"))
+                        .font(.system(size: 24, weight: .bold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text(language.text("projects.subtitle"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+
+                Spacer()
+
+                Text(totalItemCountText)
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(AppTheme.cardElevated, in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(AppTheme.cardBorder, lineWidth: 0.8)
+                    }
+            }
+        }
+        .padding(.horizontal, AppTheme.pageInset)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+    }
+
+    private var utilitiesGrid: some View {
+        HStack(spacing: 12) {
+            if cleanerEnabled {
+                Button {
+                    showCleaner = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(AppTheme.statusGreen)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(language.text("tab.cleaner"))
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .lineLimit(1)
+                            Text(language.text("projects.cleaner_short"))
+                                .font(.caption2)
+                                .foregroundStyle(AppTheme.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: .infinity)
+                    .obsidianCard(cornerRadius: 14, fill: AppTheme.cardBackground)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                if WallpaperFeatureSupportPolicy.isSupported(major: AppInfo.versionTuple.major) {
+                    showWallpaperLab = true
+                } else {
+                    onSelectSection(.sources)
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: WallpaperFeatureSupportPolicy.isSupported(major: AppInfo.versionTuple.major) ? wallpaperSymbol : "shippingbox.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(AppTheme.subtleAccent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(WallpaperFeatureSupportPolicy.isSupported(major: AppInfo.versionTuple.major)
+                             ? language.text("tab.wallpapers")
+                             : language.text("repository.sources"))
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .lineLimit(1)
+                        Text(WallpaperFeatureSupportPolicy.isSupported(major: AppInfo.versionTuple.major)
+                             ? ".tendies"
+                             : language.text("tab.repo_short"))
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity)
+                .obsidianCard(cornerRadius: 14, fill: AppTheme.cardBackground)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
     private var emptyState: some View {
         VStack(spacing: 12) {
-            Image(systemName: "shippingbox")
-                .font(.system(size: AppTheme.emptyIconSize, weight: .light))
-                .foregroundStyle(AppTheme.accent)
-            Text(language.text("installed.empty_title"))
-                .font(.headline)
-            Text(language.text("installed.empty_message"))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Button(language.text("patch.new")) { showCreate = true }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
+            HStack(spacing: 12) {
+                Image(systemName: "shippingbox")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .frame(width: 40, height: 40)
+                    .background(AppTheme.cardElevated, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(language.text("installed.empty_title"))
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text(".3105  •  .tendies")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+
+                Spacer()
+
+                Menu {
+                    Button {
+                        showImporter = true
+                    } label: {
+                        Label(language.text("patch.import"), systemImage: "square.and.arrow.down")
+                    }
+                    Button {
+                        showWallpaperImporter = true
+                    } label: {
+                        Label(language.text("wallpaper.import"), systemImage: "photo.badge.plus")
+                    }
+                    Button {
+                        showCreate = true
+                    } label: {
+                        Label(language.text("patch.new"), systemImage: "doc.badge.plus")
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                        Text(language.text("projects.import_short"))
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(Color.white, in: Capsule())
+                }
+            }
+            .padding(16)
+            .obsidianCard(cornerRadius: 18, fill: AppTheme.cardBackground, dashed: true)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 64)
     }
 
     private var loadingState: some View {

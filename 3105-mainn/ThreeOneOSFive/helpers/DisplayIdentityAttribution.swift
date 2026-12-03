@@ -122,9 +122,9 @@ struct DisplayAttributionSheet: View {
                     HStack(spacing: 14) {
                         AppLogo(size: 44)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("3105")
+                            Text("Ben App Vip")
                                 .font(.headline)
-                            Text(language.text("attribution.subtitle"))
+                            Text("BEN VIP")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
