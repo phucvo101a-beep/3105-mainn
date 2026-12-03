@@ -734,7 +734,7 @@ private struct WallpaperImportFeedback: Identifiable {
     let message: String
 }
 
-private struct ChangedRestoreRequest: Identifiable {
+fileprivate struct ChangedRestoreRequest: Identifiable {
     let id = UUID()
     let item: PatchLibraryItem
     let receipt: PatchTransactionReceipt
@@ -760,7 +760,7 @@ private struct ChangedRestoreRequest: Identifiable {
 }
 
 @MainActor
-final class PatchToggleController: ObservableObject {
+fileprivate final class PatchToggleController: ObservableObject {
     @Published private(set) var workingProjectIDs = Set<UUID>()
     @Published private(set) var refreshToken = 0
     @Published var activeAlert: PatchStoreAlert?
@@ -794,46 +794,57 @@ final class PatchToggleController: ObservableObject {
         refreshToken += 1
     }
 
+    private func finishWork(
+        projectID: UUID,
+        store: PatchProjectStore? = nil,
+        alert: PatchStoreAlert? = nil,
+        changedRestore: ChangedRestoreRequest? = nil
+    ) {
+        workingProjectIDs.remove(projectID)
+        store?.reload()
+        if let changedRestore {
+            pendingChangedRestore = changedRestore
+        } else {
+            refreshToken += 1
+        }
+        if let alert {
+            activeAlert = alert
+        }
+    }
+
     private func apply(item: PatchLibraryItem, store: PatchProjectStore) {
         guard let baseProject = item.project else {
             refreshToken += 1
             return
         }
-        workingProjectIDs.insert(item.id)
-        Task.detached(priority: .userInitiated) { [weak self] in
-            do {
-                let project = item.summary.schemaVersion >= 2 && item.canInspectContents
-                    ? try PatchProjectLibrary.synchronizeWorkspace(item: item)
-                    : baseProject
-                _ = try DevicePatchService.apply(project: project)
-                await MainActor.run {
-                    guard let self else { return }
-                    self.workingProjectIDs.remove(item.id)
-                    store.reload()
-                    self.refreshToken += 1
-                }
-            } catch let error as PatchPackageError {
-                await MainActor.run {
-                    guard let self else { return }
-                    self.workingProjectIDs.remove(item.id)
-                    self.refreshToken += 1
-                    self.activeAlert = PatchStoreAlert(
+        let projectID = item.id
+        workingProjectIDs.insert(projectID)
+        Task { [weak self] in
+            let outcome: (didSucceed: Bool, alert: PatchStoreAlert?) = await Task.detached(priority: .userInitiated) {
+                do {
+                    let project = item.summary.schemaVersion >= 2 && item.canInspectContents
+                        ? try PatchProjectLibrary.synchronizeWorkspace(item: item)
+                        : baseProject
+                    _ = try DevicePatchService.apply(project: project)
+                    return (true, nil)
+                } catch let error as PatchPackageError {
+                    return (false, PatchStoreAlert(
                         titleKey: "common.failed",
                         messageKey: Self.privateErrorKey(for: error, item: item),
                         messageArgument: Self.privateErrorArgument(for: error, item: item)
-                    )
-                }
-            } catch {
-                await MainActor.run {
-                    guard let self else { return }
-                    self.workingProjectIDs.remove(item.id)
-                    self.refreshToken += 1
-                    self.activeAlert = PatchStoreAlert(
+                    ))
+                } catch {
+                    return (false, PatchStoreAlert(
                         titleKey: "common.failed",
                         messageKey: "patch.error.apply"
-                    )
+                    ))
                 }
-            }
+            }.value
+            self?.finishWork(
+                projectID: projectID,
+                store: outcome.didSucceed ? store : nil,
+                alert: outcome.alert
+            )
         }
     }
 
@@ -842,51 +853,42 @@ final class PatchToggleController: ObservableObject {
             refreshToken += 1
             return
         }
-        workingProjectIDs.insert(item.id)
-        Task.detached(priority: .userInitiated) { [weak self] in
-            do {
-                let inspection = try DevicePatchService.inspectRestore(receipt: receipt)
-                if inspection.changedTargets.isEmpty {
-                    try DevicePatchService.restore(receipt: receipt)
-                    await MainActor.run {
-                        guard let self else { return }
-                        self.workingProjectIDs.remove(item.id)
-                        store.reload()
-                        self.refreshToken += 1
-                    }
-                } else {
-                    await MainActor.run {
-                        guard let self else { return }
-                        self.workingProjectIDs.remove(item.id)
-                        self.pendingChangedRestore = ChangedRestoreRequest(
+        let projectID = item.id
+        workingProjectIDs.insert(projectID)
+        Task { [weak self] in
+            let outcome: (didRestore: Bool, alert: PatchStoreAlert?, changed: ChangedRestoreRequest?) = await Task.detached(priority: .userInitiated) {
+                do {
+                    let inspection = try DevicePatchService.inspectRestore(receipt: receipt)
+                    if inspection.changedTargets.isEmpty {
+                        try DevicePatchService.restore(receipt: receipt)
+                        return (true, nil, nil)
+                    } else {
+                        let req = ChangedRestoreRequest(
                             item: item,
                             receipt: receipt,
                             changedPaths: inspection.changedTargets.map(\.displayPath)
                         )
+                        return (false, nil, req)
                     }
-                }
-            } catch let error as PatchPackageError {
-                await MainActor.run {
-                    guard let self else { return }
-                    self.workingProjectIDs.remove(item.id)
-                    self.refreshToken += 1
-                    self.activeAlert = PatchStoreAlert(
+                } catch let error as PatchPackageError {
+                    return (false, PatchStoreAlert(
                         titleKey: "common.failed",
                         messageKey: Self.privateErrorKey(for: error, item: item),
                         messageArgument: Self.privateErrorArgument(for: error, item: item)
-                    )
-                }
-            } catch {
-                await MainActor.run {
-                    guard let self else { return }
-                    self.workingProjectIDs.remove(item.id)
-                    self.refreshToken += 1
-                    self.activeAlert = PatchStoreAlert(
+                    ), nil)
+                } catch {
+                    return (false, PatchStoreAlert(
                         titleKey: "common.failed",
                         messageKey: "patch.error.restore"
-                    )
+                    ), nil)
                 }
-            }
+            }.value
+            self?.finishWork(
+                projectID: projectID,
+                store: outcome.didRestore ? store : nil,
+                alert: outcome.alert,
+                changedRestore: outcome.changed
+            )
         }
     }
 
@@ -896,45 +898,38 @@ final class PatchToggleController: ObservableObject {
         allowChangedTargets: Bool,
         store: PatchProjectStore
     ) {
-        workingProjectIDs.insert(item.id)
-        Task.detached(priority: .userInitiated) { [weak self] in
-            do {
-                try DevicePatchService.restore(
-                    receipt: receipt,
-                    allowChangedTargets: allowChangedTargets
-                )
-                await MainActor.run {
-                    guard let self else { return }
-                    self.workingProjectIDs.remove(item.id)
-                    store.reload()
-                    self.refreshToken += 1
-                }
-            } catch let error as PatchPackageError {
-                await MainActor.run {
-                    guard let self else { return }
-                    self.workingProjectIDs.remove(item.id)
-                    self.refreshToken += 1
-                    self.activeAlert = PatchStoreAlert(
+        let projectID = item.id
+        workingProjectIDs.insert(projectID)
+        Task { [weak self] in
+            let outcome: (didRestore: Bool, alert: PatchStoreAlert?) = await Task.detached(priority: .userInitiated) {
+                do {
+                    try DevicePatchService.restore(
+                        receipt: receipt,
+                        allowChangedTargets: allowChangedTargets
+                    )
+                    return (true, nil)
+                } catch let error as PatchPackageError {
+                    return (false, PatchStoreAlert(
                         titleKey: "common.failed",
                         messageKey: Self.privateErrorKey(for: error, item: item),
                         messageArgument: Self.privateErrorArgument(for: error, item: item)
-                    )
-                }
-            } catch {
-                await MainActor.run {
-                    guard let self else { return }
-                    self.workingProjectIDs.remove(item.id)
-                    self.refreshToken += 1
-                    self.activeAlert = PatchStoreAlert(
+                    ))
+                } catch {
+                    return (false, PatchStoreAlert(
                         titleKey: "common.failed",
                         messageKey: "patch.error.restore"
-                    )
+                    ))
                 }
-            }
+            }.value
+            self?.finishWork(
+                projectID: projectID,
+                store: outcome.didRestore ? store : nil,
+                alert: outcome.alert
+            )
         }
     }
 
-    static func privateErrorKey(for error: PatchPackageError, item: PatchLibraryItem?) -> String {
+    nonisolated static func privateErrorKey(for error: PatchPackageError, item: PatchLibraryItem?) -> String {
         guard item?.project?.isPrivate == true,
               item?.isAuthorCopy == false else {
             return error.localizationKey
@@ -942,7 +937,7 @@ final class PatchToggleController: ObservableObject {
         return "patch.error.private_operation"
     }
 
-    static func privateErrorArgument(for error: PatchPackageError, item: PatchLibraryItem?) -> String? {
+    nonisolated static func privateErrorArgument(for error: PatchPackageError, item: PatchLibraryItem?) -> String? {
         guard item?.project?.isPrivate == true,
               item?.isAuthorCopy == false else {
             return error.localizationArgument
@@ -1125,7 +1120,7 @@ extension View {
     }
 }
 
-private struct PatchProjectDetailView: View {
+fileprivate struct PatchProjectDetailView: View {
     @Environment(\.appLanguage) private var language
     @ObservedObject var store: PatchProjectStore
     @ObservedObject var toggleController: PatchToggleController
