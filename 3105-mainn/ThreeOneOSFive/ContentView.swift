@@ -13,7 +13,7 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var showLogs = false
 
-    private let compactSections: [AppSection] = [.home, .installed, .sources, .files]
+    private let compactSections: [AppSection] = [.home, .installed, .files]
 
     init() {
 #if targetEnvironment(simulator)

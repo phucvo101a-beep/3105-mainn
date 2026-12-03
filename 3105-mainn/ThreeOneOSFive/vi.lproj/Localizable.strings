@@ -697,3 +697,5 @@
 "settings.system_status" = "TRẠNG THÁI HỆ THỐNG";
 "settings.tools_maintenance" = "CÔNG CỤ VÀ BẢO TRÌ";
 "settings.footer_tagline" = "Giao diện quản lý thiết bị";
+"patch.toggle_on" = "Đang bật (Đã áp dụng)";
+"patch.toggle_off" = "Đang tắt (Bật để áp dụng)";

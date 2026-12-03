@@ -697,3 +697,5 @@
 "settings.system_status" = "SYSTEM STATUS";
 "settings.tools_maintenance" = "TOOLS & MAINTENANCE";
 "settings.footer_tagline" = "Device Management Interface";
+"patch.toggle_on" = "Enabled (Applied)";
+"patch.toggle_off" = "Disabled (Toggle on to apply)";

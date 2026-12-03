@@ -2,21 +2,14 @@ import SwiftUI
 
 struct RepositoryHomeView: View {
     @Environment(\.appLanguage) private var language
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @EnvironmentObject private var appState: AppState
-    @EnvironmentObject private var store: PackageRepositoryStore
     @AppStorage(FeatureVisibility.cleanerStorageKey) private var cleanerEnabled = true
-    @State private var feed: [RepositoryPackageRecord] = []
     @State private var showCleaner = false
     @State private var showWallpaperLab = false
 
     let onOpenSettings: () -> Void
     let onOpenLogs: () -> Void
     var onSelectSection: (AppSection) -> Void = { _ in }
-
-    private var wallpapersSupported: Bool {
-        WallpaperFeatureSupportPolicy.isSupported(major: AppInfo.versionTuple.major)
-    }
 
     var body: some View {
         NavigationStack {
@@ -28,12 +21,6 @@ struct RepositoryHomeView: View {
                     if cleanerEnabled {
                         maintenanceBannerCard
                     }
-                    if !feed.isEmpty {
-                        featuredFeed
-                        recentPackages
-                    } else {
-                        emptyContent
-                    }
                     brandFooter
                 }
                 .frame(maxWidth: 720)
@@ -43,14 +30,7 @@ struct RepositoryHomeView: View {
                 .padding(.bottom, 28)
             }
             .background(AppTheme.pageBackground.ignoresSafeArea())
-            .refreshable {
-                await store.refreshAllAndWait()
-                rebuildFeed()
-            }
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: RepositoryPackageRecord.self) { record in
-                RepositoryPackageDetailView(record: record)
-            }
             .sheet(isPresented: $showCleaner) {
                 CleanerView()
                     .preferredColorScheme(.dark)
@@ -61,15 +41,6 @@ struct RepositoryHomeView: View {
                     onOpenLogs: onOpenLogs
                 )
                 .preferredColorScheme(.dark)
-            }
-            .onAppear {
-                store.refreshAllIfNeeded()
-                if feed.isEmpty {
-                    rebuildFeed()
-                }
-            }
-            .onChange(of: store.packages) { _ in
-                rebuildFeed()
             }
         }
     }
@@ -234,22 +205,12 @@ struct RepositoryHomeView: View {
                 }
 
                 toolGridCard(
-                    title: wallpapersSupported
-                        ? language.text("home.tool_wallpaper")
-                        : language.text("repository.sources"),
-                    subtitle: wallpapersSupported
-                        ? language.text("home.tool_wallpaper_sub")
-                        : language.text("home.tool_sources_sub"),
-                    systemImage: wallpapersSupported
-                        ? "photo.on.rectangle.angled"
-                        : "shippingbox.fill",
+                    title: language.text("home.tool_wallpaper"),
+                    subtitle: language.text("home.tool_wallpaper_sub"),
+                    systemImage: "photo.on.rectangle.angled",
                     iconTint: AppTheme.subtleAccent
                 ) {
-                    if wallpapersSupported {
-                        showWallpaperLab = true
-                    } else {
-                        onSelectSection(.sources)
-                    }
+                    showWallpaperLab = true
                 }
             }
         }
@@ -352,152 +313,6 @@ struct RepositoryHomeView: View {
         }
         .padding(.horizontal, 28)
         .padding(.top, 6)
-    }
-
-    private var emptyContent: some View {
-        Button {
-            onSelectSection(.sources)
-        } label: {
-            HStack(spacing: 12) {
-                AppRowIcon(
-                    systemName: store.sources.isEmpty ? "shippingbox.and.arrow.backward" : "shippingbox",
-                    tint: AppTheme.statusGreen
-                )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(language.text(
-                        store.sources.isEmpty
-                            ? "repository.no_sources_title"
-                            : "repository.no_packages_title"
-                    ))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AppTheme.textPrimary)
-                    Text(language.text(
-                        store.sources.isEmpty
-                            ? "repository.home_no_sources_message"
-                            : "repository.no_packages_message"
-                    ))
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.textSecondary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppTheme.textSecondary)
-            }
-            .padding(14)
-            .obsidianCard(cornerRadius: 16, fill: AppTheme.cardBackground)
-        }
-        .buttonStyle(RepositoryCardButtonStyle())
-    }
-
-    private var featuredFeed: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            sectionHeader("repository.for_you")
-
-            GeometryReader { proxy in
-                let cardWidth = featuredCardWidth(availableWidth: proxy.size.width)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: featuredCardSpacing) {
-                        ForEach(Array(feed.prefix(featuredPackageCount))) { record in
-                            NavigationLink(value: record) {
-                                RepositoryFeaturedCard(
-                                    record: record,
-                                    width: cardWidth,
-                                    height: featuredCardHeight
-                                )
-                            }
-                            .buttonStyle(RepositoryCardButtonStyle())
-                        }
-                    }
-                }
-            }
-            .frame(height: featuredCardHeight)
-        }
-    }
-
-    @ViewBuilder
-    private var recentPackages: some View {
-        let remaining = Array(feed.dropFirst(featuredPackageCount))
-        if !remaining.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                sectionHeader("repository.more_patches")
-
-                VStack(spacing: 0) {
-                    ForEach(
-                        Array(remaining.enumerated()),
-                        id: \.element.id
-                    ) { index, record in
-                        NavigationLink(value: record) {
-                            HStack(spacing: 12) {
-                                RepositoryPackageRow(record: record)
-                                Spacer(minLength: 8)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(AppTheme.textSecondary)
-                                    .accessibilityHidden(true)
-                            }
-                            .padding(.horizontal, AppTheme.contentCardPadding)
-                            .padding(.vertical, 10)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(RepositoryCardButtonStyle())
-
-                        if index < remaining.count - 1 {
-                            Divider()
-                                .overlay(Color.white.opacity(0.06))
-                                .padding(.leading, 68)
-                        }
-                    }
-                }
-                .obsidianCard(cornerRadius: AppTheme.contentCardCornerRadius, fill: AppTheme.cardBackground)
-            }
-        }
-    }
-
-    private func sectionHeader(_ key: String) -> some View {
-        Text(language.text(key))
-            .font(.system(size: 16, weight: .bold))
-            .foregroundStyle(AppTheme.textPrimary)
-            .textCase(nil)
-    }
-
-    private func rebuildFeed() {
-        feed = PackageRepositoryFeedPolicy.home(store.packages)
-    }
-
-    private var featuredPackageCount: Int {
-        min(feed.count, 3)
-    }
-
-    private var featuredCardSpacing: CGFloat { 10 }
-
-    private var featuredCardHeight: CGFloat {
-        if dynamicTypeSize.isAccessibilitySize {
-            return 180
-        }
-        if dynamicTypeSize >= .xxLarge {
-            return 140
-        }
-        return 112
-    }
-
-    private func featuredCardWidth(availableWidth: CGFloat) -> CGFloat {
-        if dynamicTypeSize.isAccessibilitySize {
-            return min(320, max(260, availableWidth * 0.82))
-        }
-        if dynamicTypeSize >= .xxLarge {
-            return min(
-                260,
-                max(200, (availableWidth - featuredCardSpacing) / 1.45)
-            )
-        }
-        return min(
-            240,
-            max(140, (availableWidth - featuredCardSpacing) / 2)
-        )
     }
 }
 

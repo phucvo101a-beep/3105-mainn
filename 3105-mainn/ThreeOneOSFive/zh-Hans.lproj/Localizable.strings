@@ -697,3 +697,5 @@
 "settings.system_status" = "系统状态";
 "settings.tools_maintenance" = "工具与维护";
 "settings.footer_tagline" = "设备管理界面";
+"patch.toggle_on" = "已开启（已应用）";
+"patch.toggle_off" = "已关闭（开启以应用）";

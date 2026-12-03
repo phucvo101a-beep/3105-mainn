@@ -18,6 +18,7 @@ struct PatchProjectsView: View {
     @EnvironmentObject private var draftCoordinator: PatchDraftCoordinator
     @EnvironmentObject private var store: PatchProjectStore
     @AppStorage(FeatureVisibility.cleanerStorageKey) private var cleanerEnabled = true
+    @StateObject private var toggleController = PatchToggleController()
     @State private var showCreate = false
     @State private var showImporter = false
     @State private var showWallpaperImporter = false
@@ -243,6 +244,35 @@ struct PatchProjectsView: View {
                 )
                 .ignoresSafeArea()
             }
+            .alert(item: $toggleController.activeAlert) { alert in
+                Alert(
+                    title: Text(language.text(alert.titleKey)),
+                    message: Text(alert.message(language: language)),
+                    dismissButton: .default(Text(language.text("common.ok")))
+                )
+            }
+            .confirmationDialog(
+                language.text("patch.restore_changed_title"),
+                isPresented: Binding(
+                    get: { toggleController.pendingChangedRestore != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            toggleController.cancelChangedRestore()
+                        }
+                    }
+                ),
+                titleVisibility: .visible,
+                presenting: toggleController.pendingChangedRestore
+            ) { pending in
+                Button(language.text("patch.restore_changed_action"), role: .destructive) {
+                    toggleController.confirmChangedRestore(pending, store: store)
+                }
+                Button(language.text("common.cancel"), role: .cancel) {
+                    toggleController.cancelChangedRestore()
+                }
+            } message: { pending in
+                Text(pending.message(language: language))
+            }
             .alert(item: $wallpaperImportFeedback) { feedback in
                 Alert(
                     title: Text(language.text(feedback.titleKey)),
@@ -416,16 +446,41 @@ struct PatchProjectsView: View {
 
     @ViewBuilder
     private func itemRow(_ item: PatchLibraryItem) -> some View {
+        let isApplied = toggleController.isApplied(projectID: item.id)
         if item.isLocked {
             Button { store.requestUnlock(for: item) } label: {
-                PatchProjectRow(item: item, language: language)
+                PatchProjectRow(item: item, isApplied: isApplied, language: language)
             }
             .buttonStyle(.plain)
         } else {
-            NavigationLink {
-                PatchProjectDetailView(store: store, projectID: item.id)
-            } label: {
-                PatchProjectRow(item: item, language: language)
+            HStack(spacing: 12) {
+                NavigationLink {
+                    PatchProjectDetailView(
+                        store: store,
+                        toggleController: toggleController,
+                        projectID: item.id
+                    )
+                } label: {
+                    PatchProjectRow(item: item, isApplied: isApplied, language: language)
+                }
+
+                if toggleController.isWorking(projectID: item.id) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(width: 51)
+                } else {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { toggleController.isApplied(projectID: item.id) },
+                            set: { enabled in
+                                toggleController.setEnabled(enabled, for: item, store: store)
+                            }
+                        )
+                    )
+                    .labelsHidden()
+                    .tint(AppTheme.statusGreen)
+                }
             }
         }
     }
@@ -562,26 +617,18 @@ struct PatchProjectsView: View {
             }
 
             Button {
-                if WallpaperFeatureSupportPolicy.isSupported(major: AppInfo.versionTuple.major) {
-                    showWallpaperLab = true
-                } else {
-                    onSelectSection(.sources)
-                }
+                showWallpaperLab = true
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: WallpaperFeatureSupportPolicy.isSupported(major: AppInfo.versionTuple.major) ? wallpaperSymbol : "shippingbox.fill")
+                    Image(systemName: wallpaperSymbol)
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(AppTheme.subtleAccent)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(WallpaperFeatureSupportPolicy.isSupported(major: AppInfo.versionTuple.major)
-                             ? language.text("tab.wallpapers")
-                             : language.text("repository.sources"))
+                        Text(language.text("tab.wallpapers"))
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(AppTheme.textPrimary)
                             .lineLimit(1)
-                        Text(WallpaperFeatureSupportPolicy.isSupported(major: AppInfo.versionTuple.major)
-                             ? ".tendies"
-                             : language.text("tab.repo_short"))
+                        Text(".tendies")
                             .font(.caption2)
                             .foregroundStyle(AppTheme.textSecondary)
                             .lineLimit(1)
@@ -687,19 +734,245 @@ private struct WallpaperImportFeedback: Identifiable {
     let message: String
 }
 
+private struct ChangedRestoreRequest: Identifiable {
+    let id = UUID()
+    let item: PatchLibraryItem
+    let receipt: PatchTransactionReceipt
+    let changedPaths: [String]
+
+    func message(language: AppLanguage) -> String {
+        guard item.project?.isPrivate != true || item.isAuthorCopy == true else {
+            return language.text(
+                "patch.restore_changed_private_message",
+                Int64(changedPaths.count)
+            )
+        }
+        var visiblePaths = changedPaths.prefix(5).joined(separator: "\n")
+        if changedPaths.count > 5 {
+            visiblePaths += "\n…"
+        }
+        return language.text(
+            "patch.restore_changed_message",
+            Int64(changedPaths.count),
+            visiblePaths
+        )
+    }
+}
+
+@MainActor
+final class PatchToggleController: ObservableObject {
+    @Published private(set) var workingProjectIDs = Set<UUID>()
+    @Published private(set) var refreshToken = 0
+    @Published var activeAlert: PatchStoreAlert?
+    @Published var pendingChangedRestore: ChangedRestoreRequest?
+
+    func isWorking(projectID: UUID) -> Bool {
+        workingProjectIDs.contains(projectID)
+    }
+
+    func isApplied(projectID: UUID) -> Bool {
+        _ = refreshToken
+        return DevicePatchService.latestReceipt(projectID: projectID) != nil
+    }
+
+    func setEnabled(_ enabled: Bool, for item: PatchLibraryItem, store: PatchProjectStore) {
+        guard !isWorking(projectID: item.id) else { return }
+        if enabled {
+            apply(item: item, store: store)
+        } else {
+            prepareRestore(item: item, store: store)
+        }
+    }
+
+    func confirmChangedRestore(_ request: ChangedRestoreRequest, store: PatchProjectStore) {
+        pendingChangedRestore = nil
+        restore(item: request.item, receipt: request.receipt, allowChangedTargets: true, store: store)
+    }
+
+    func cancelChangedRestore() {
+        pendingChangedRestore = nil
+        refreshToken += 1
+    }
+
+    private func apply(item: PatchLibraryItem, store: PatchProjectStore) {
+        guard let baseProject = item.project else {
+            refreshToken += 1
+            return
+        }
+        workingProjectIDs.insert(item.id)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let project = item.summary.schemaVersion >= 2 && item.canInspectContents
+                    ? try PatchProjectLibrary.synchronizeWorkspace(item: item)
+                    : baseProject
+                _ = try DevicePatchService.apply(project: project)
+                await MainActor.run {
+                    guard let self else { return }
+                    self.workingProjectIDs.remove(item.id)
+                    store.reload()
+                    self.refreshToken += 1
+                }
+            } catch let error as PatchPackageError {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.workingProjectIDs.remove(item.id)
+                    self.refreshToken += 1
+                    self.activeAlert = PatchStoreAlert(
+                        titleKey: "common.failed",
+                        messageKey: Self.privateErrorKey(for: error, item: item),
+                        messageArgument: Self.privateErrorArgument(for: error, item: item)
+                    )
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.workingProjectIDs.remove(item.id)
+                    self.refreshToken += 1
+                    self.activeAlert = PatchStoreAlert(
+                        titleKey: "common.failed",
+                        messageKey: "patch.error.apply"
+                    )
+                }
+            }
+        }
+    }
+
+    private func prepareRestore(item: PatchLibraryItem, store: PatchProjectStore) {
+        guard let receipt = DevicePatchService.latestReceipt(projectID: item.id) else {
+            refreshToken += 1
+            return
+        }
+        workingProjectIDs.insert(item.id)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let inspection = try DevicePatchService.inspectRestore(receipt: receipt)
+                if inspection.changedTargets.isEmpty {
+                    try DevicePatchService.restore(receipt: receipt)
+                    await MainActor.run {
+                        guard let self else { return }
+                        self.workingProjectIDs.remove(item.id)
+                        store.reload()
+                        self.refreshToken += 1
+                    }
+                } else {
+                    await MainActor.run {
+                        guard let self else { return }
+                        self.workingProjectIDs.remove(item.id)
+                        self.pendingChangedRestore = ChangedRestoreRequest(
+                            item: item,
+                            receipt: receipt,
+                            changedPaths: inspection.changedTargets.map(\.displayPath)
+                        )
+                    }
+                }
+            } catch let error as PatchPackageError {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.workingProjectIDs.remove(item.id)
+                    self.refreshToken += 1
+                    self.activeAlert = PatchStoreAlert(
+                        titleKey: "common.failed",
+                        messageKey: Self.privateErrorKey(for: error, item: item),
+                        messageArgument: Self.privateErrorArgument(for: error, item: item)
+                    )
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.workingProjectIDs.remove(item.id)
+                    self.refreshToken += 1
+                    self.activeAlert = PatchStoreAlert(
+                        titleKey: "common.failed",
+                        messageKey: "patch.error.restore"
+                    )
+                }
+            }
+        }
+    }
+
+    private func restore(
+        item: PatchLibraryItem,
+        receipt: PatchTransactionReceipt,
+        allowChangedTargets: Bool,
+        store: PatchProjectStore
+    ) {
+        workingProjectIDs.insert(item.id)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                try DevicePatchService.restore(
+                    receipt: receipt,
+                    allowChangedTargets: allowChangedTargets
+                )
+                await MainActor.run {
+                    guard let self else { return }
+                    self.workingProjectIDs.remove(item.id)
+                    store.reload()
+                    self.refreshToken += 1
+                }
+            } catch let error as PatchPackageError {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.workingProjectIDs.remove(item.id)
+                    self.refreshToken += 1
+                    self.activeAlert = PatchStoreAlert(
+                        titleKey: "common.failed",
+                        messageKey: Self.privateErrorKey(for: error, item: item),
+                        messageArgument: Self.privateErrorArgument(for: error, item: item)
+                    )
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.workingProjectIDs.remove(item.id)
+                    self.refreshToken += 1
+                    self.activeAlert = PatchStoreAlert(
+                        titleKey: "common.failed",
+                        messageKey: "patch.error.restore"
+                    )
+                }
+            }
+        }
+    }
+
+    static func privateErrorKey(for error: PatchPackageError, item: PatchLibraryItem?) -> String {
+        guard item?.project?.isPrivate == true,
+              item?.isAuthorCopy == false else {
+            return error.localizationKey
+        }
+        return "patch.error.private_operation"
+    }
+
+    static func privateErrorArgument(for error: PatchPackageError, item: PatchLibraryItem?) -> String? {
+        guard item?.project?.isPrivate == true,
+              item?.isAuthorCopy == false else {
+            return error.localizationArgument
+        }
+        return nil
+    }
+}
+
 private struct PatchProjectRow: View {
     let item: PatchLibraryItem
+    let isApplied: Bool
     let language: AppLanguage
 
     var body: some View {
         HStack(spacing: 12) {
-            AppRowIcon(systemName: item.isLocked ? "lock.doc.fill" : "shippingbox.fill")
+            AppRowIcon(
+                systemName: item.isLocked ? "lock.doc.fill" : "shippingbox.fill",
+                tint: isApplied ? AppTheme.statusGreen : AppTheme.subtleAccent
+            )
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.project?.name ?? language.text("patch.locked_project"))
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                InstalledContentKindBadge(kind: .patch, language: language)
+                HStack(spacing: 6) {
+                    InstalledContentKindBadge(kind: .patch, language: language)
+                    if isApplied {
+                        StatusPillBadge(text: "ON", color: AppTheme.statusGreen)
+                    }
+                }
                 if let author = item.project?.author, !author.isEmpty {
                     Text(language.text("patch.by_author", author))
                         .font(.caption)
@@ -855,14 +1128,11 @@ extension View {
 private struct PatchProjectDetailView: View {
     @Environment(\.appLanguage) private var language
     @ObservedObject var store: PatchProjectStore
+    @ObservedObject var toggleController: PatchToggleController
     let projectID: UUID
     @State private var showEditor = false
     @State private var editingRule: PatchRule?
-    @State private var showApplyConfirmation = false
-    @State private var showRestoreConfirmation = false
-    @State private var showChangedRestoreConfirmation = false
     @State private var showResetConfirmation = false
-    @State private var restoreChangedPaths: [String] = []
     @State private var isWorking = false
     @State private var actionAlert: PatchStoreAlert?
     @State private var shareRequest: PatchShareRequest?
@@ -872,7 +1142,8 @@ private struct PatchProjectDetailView: View {
     }
 
     private var receipt: PatchTransactionReceipt? {
-        DevicePatchService.latestReceipt(projectID: projectID)
+        _ = toggleController.refreshToken
+        return DevicePatchService.latestReceipt(projectID: projectID)
     }
 
     private var isWorkspaceProject: Bool {
@@ -998,12 +1269,31 @@ private struct PatchProjectDetailView: View {
                 }
 
                 Section {
-                    Button {
-                        showApplyConfirmation = true
-                    } label: {
-                        actionLabel("patch.apply", systemImage: "checkmark.shield.fill")
+                    HStack {
+                        Label(
+                            language.text(receipt != nil ? "patch.toggle_on" : "patch.toggle_off"),
+                            systemImage: receipt != nil ? "checkmark.shield.fill" : "power"
+                        )
+                        .foregroundStyle(receipt != nil ? AppTheme.statusGreen : AppTheme.textPrimary)
+
+                        Spacer()
+
+                        if toggleController.isWorking(projectID: projectID) || isWorking {
+                            ProgressView()
+                        } else {
+                            Toggle(
+                                "",
+                                isOn: Binding(
+                                    get: { receipt != nil },
+                                    set: { enabled in
+                                        toggleController.setEnabled(enabled, for: item, store: store)
+                                    }
+                                )
+                            )
+                            .labelsHidden()
+                            .tint(AppTheme.statusGreen)
+                        }
                     }
-                    .disabled(isWorking || receipt != nil)
 
                     if receipt != nil {
                         Button {
@@ -1011,26 +1301,21 @@ private struct PatchProjectDetailView: View {
                         } label: {
                             actionLabel("patch.reset", systemImage: "arrow.counterclockwise.circle")
                         }
-                        .disabled(isWorking)
-
-                        Button(role: .destructive) {
-                            showRestoreConfirmation = true
-                        } label: {
-                            actionLabel("patch.restore", systemImage: "arrow.uturn.backward.circle")
-                        }
-                        .disabled(isWorking)
+                        .disabled(isWorking || toggleController.isWorking(projectID: projectID))
                     }
 
                     Button(action: prepareExport) {
                         actionLabel("patch.export", systemImage: "square.and.arrow.up")
                     }
-                    .disabled(isWorking)
+                    .disabled(isWorking || toggleController.isWorking(projectID: projectID))
                 } footer: {
                     Text(language.text("patch.apply_footer"))
                 }
             }
         }
         .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(AppTheme.pageBackground)
         .navigationTitle(item?.project?.name ?? language.text("patch.title"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1057,38 +1342,6 @@ private struct PatchProjectDetailView: View {
             PatchRuleEditorView(rule: rule) { updatedRule in
                 updateRule(updatedRule)
             }
-        }
-        .confirmationDialog(
-            language.text("patch.apply_confirm_title"),
-            isPresented: $showApplyConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button(language.text("patch.apply")) { apply() }
-            Button(language.text("common.cancel"), role: .cancel) {}
-        } message: {
-            Text(language.text("patch.apply_confirm_message"))
-        }
-        .confirmationDialog(
-            language.text("patch.restore_confirm_title"),
-            isPresented: $showRestoreConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button(language.text("patch.restore"), role: .destructive) { prepareRestore() }
-            Button(language.text("common.cancel"), role: .cancel) {}
-        } message: {
-            Text(language.text("patch.restore_confirm_message"))
-        }
-        .confirmationDialog(
-            language.text("patch.restore_changed_title"),
-            isPresented: $showChangedRestoreConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button(language.text("patch.restore_changed_action"), role: .destructive) {
-                restore(allowChangedTargets: true)
-            }
-            Button(language.text("common.cancel"), role: .cancel) {}
-        } message: {
-            Text(changedRestoreMessage)
         }
         .confirmationDialog(
             language.text("patch.reset_confirm_title"),
@@ -1184,38 +1437,6 @@ private struct PatchProjectDetailView: View {
         }
     }
 
-    private func apply() {
-        guard let item, let baseProject = item.project else { return }
-        isWorking = true
-        Task.detached(priority: .userInitiated) {
-            do {
-                let project = item.summary.schemaVersion >= 2 && item.canInspectContents
-                    ? try PatchProjectLibrary.synchronizeWorkspace(item: item)
-                    : baseProject
-                _ = try DevicePatchService.apply(project: project)
-                await MainActor.run {
-                    store.reload()
-                    isWorking = false
-                    actionAlert = PatchStoreAlert(titleKey: "common.done", messageKey: "patch.applied_message")
-                }
-            } catch let error as PatchPackageError {
-                await MainActor.run {
-                    isWorking = false
-                    actionAlert = PatchStoreAlert(
-                        titleKey: "common.failed",
-                        messageKey: privateErrorKey(for: error),
-                        messageArgument: privateErrorArgument(for: error)
-                    )
-                }
-            } catch {
-                await MainActor.run {
-                    isWorking = false
-                    actionAlert = PatchStoreAlert(titleKey: "common.failed", messageKey: "patch.error.apply")
-                }
-            }
-        }
-    }
-
     private func prepareExport() {
         guard let item else { return }
         isWorking = true
@@ -1245,98 +1466,6 @@ private struct PatchProjectDetailView: View {
                         titleKey: "common.failed",
                         messageKey: "patch.error.invalid_project"
                     )
-                }
-            }
-        }
-    }
-
-    private var changedRestoreMessage: String {
-        guard item?.project?.isPrivate != true || item?.isAuthorCopy == true else {
-            return language.text(
-                "patch.restore_changed_private_message",
-                Int64(restoreChangedPaths.count)
-            )
-        }
-        var visiblePaths = restoreChangedPaths.prefix(5).joined(separator: "\n")
-        if restoreChangedPaths.count > 5 {
-            visiblePaths += "\n…"
-        }
-        return language.text(
-            "patch.restore_changed_message",
-            Int64(restoreChangedPaths.count),
-            visiblePaths
-        )
-    }
-
-    private func prepareRestore() {
-        guard let receipt else { return }
-        isWorking = true
-        Task.detached(priority: .userInitiated) {
-            do {
-                let inspection = try DevicePatchService.inspectRestore(receipt: receipt)
-                if inspection.changedTargets.isEmpty {
-                    try DevicePatchService.restore(receipt: receipt)
-                    await MainActor.run {
-                        isWorking = false
-                        actionAlert = PatchStoreAlert(
-                            titleKey: "common.done",
-                            messageKey: "patch.restored_message"
-                        )
-                    }
-                } else {
-                    await MainActor.run {
-                        isWorking = false
-                        restoreChangedPaths = inspection.changedTargets.map(\.displayPath)
-                        showChangedRestoreConfirmation = true
-                    }
-                }
-            } catch let error as PatchPackageError {
-                await MainActor.run {
-                    isWorking = false
-                    actionAlert = PatchStoreAlert(
-                        titleKey: "common.failed",
-                        messageKey: privateErrorKey(for: error),
-                        messageArgument: privateErrorArgument(for: error)
-                    )
-                }
-            } catch {
-                await MainActor.run {
-                    isWorking = false
-                    actionAlert = PatchStoreAlert(
-                        titleKey: "common.failed",
-                        messageKey: "patch.error.restore"
-                    )
-                }
-            }
-        }
-    }
-
-    private func restore(allowChangedTargets: Bool) {
-        guard let receipt else { return }
-        isWorking = true
-        Task.detached(priority: .userInitiated) {
-            do {
-                try DevicePatchService.restore(
-                    receipt: receipt,
-                    allowChangedTargets: allowChangedTargets
-                )
-                await MainActor.run {
-                    isWorking = false
-                    actionAlert = PatchStoreAlert(titleKey: "common.done", messageKey: "patch.restored_message")
-                }
-            } catch let error as PatchPackageError {
-                await MainActor.run {
-                    isWorking = false
-                    actionAlert = PatchStoreAlert(
-                        titleKey: "common.failed",
-                        messageKey: privateErrorKey(for: error),
-                        messageArgument: privateErrorArgument(for: error)
-                    )
-                }
-            } catch {
-                await MainActor.run {
-                    isWorking = false
-                    actionAlert = PatchStoreAlert(titleKey: "common.failed", messageKey: "patch.error.restore")
                 }
             }
         }
